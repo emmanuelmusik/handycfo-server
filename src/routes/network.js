@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import crypto from 'node:crypto';
 import { consume, refund } from '../lib/plans.js';
 import { requireAuth } from '../lib/auth.js';
 import { supabaseAdmin } from '../lib/supabaseAdmin.js';
@@ -275,10 +276,10 @@ networkRouter.post('/invoices/:id/send', route(async (req, res) => {
   res.json({ sent: true, deliveredInApp, emailed, emailError, appError, emailedTo: emailed ? recipientEmail : null });
 }));
 
-// Download the invoice as a PDF (also what gets attached to the email).
-networkRouter.get('/invoices/:id/pdf', route(async (req, res) => {
-  let inv = await getOwnedInvoice(req.userId, req.params.id);
-  const business = await getOwnedBusiness(req.userId, inv.business_id);
+// Builds the invoice PDF (also what gets attached to the email).
+async function buildInvoicePdf(userId, invoiceId) {
+  let inv = await getOwnedInvoice(userId, invoiceId);
+  const business = await getOwnedBusiness(userId, inv.business_id);
   // A paid invoice that was never sent still needs a proper number.
   if (inv.status !== 'Draft' && !inv.invoice_number) {
     const number = await allocateInvoiceNumber(business, inv.issue_date);
@@ -287,7 +288,38 @@ networkRouter.get('/invoices/:id/pdf', route(async (req, res) => {
   }
   const items = toCalcItems(await loadItems(inv.id));
   const pdf = await renderInvoicePdf({ invoice: inv, items, seller: sellerFor(inv, business) });
+  return { pdf, name: `Invoice-${inv.invoice_number || 'draft'}.pdf` };
+}
+
+// Download the invoice as a PDF.
+networkRouter.get('/invoices/:id/pdf', route(async (req, res) => {
+  const { pdf, name } = await buildInvoicePdf(req.userId, req.params.id);
   res.setHeader('Content-Type', 'application/pdf');
-  res.setHeader('Content-Disposition', `attachment; filename="Invoice-${inv.invoice_number || 'draft'}.pdf"`);
+  res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
   res.send(pdf);
 }));
+
+// The phone app cannot save a downloaded file itself, so it asks for a short-lived link
+// (valid 5 minutes, only for this one invoice) and opens that in the phone's in-app browser.
+const linkSig = (payload) => crypto.createHmac('sha256', process.env.TOKEN_ENCRYPTION_KEY).update(payload).digest('base64url');
+networkRouter.post('/invoices/:id/pdf-link', route(async (req, res) => {
+  const inv = await getOwnedInvoice(req.userId, req.params.id);
+  const payload = Buffer.from(JSON.stringify({ u: req.userId, i: inv.id, e: Date.now() + 5 * 60 * 1000 })).toString('base64url');
+  res.json({ path: `/invoice-pdf/${payload}.${linkSig(payload)}` });
+}));
+
+// Public (no sign-in header) but only works with a valid, unexpired signed link. Mounted before the
+// routers that require sign-in, see index.js.
+export const pdfLinkRouter = Router();
+pdfLinkRouter.get('/invoice-pdf/:token', route(async (req, res) => {
+  const [payload, sig] = String(req.params.token).split('.');
+  const good = payload && sig && sig.length === linkSig(payload).length && crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(linkSig(payload)));
+  let data = null;
+  try { data = good ? JSON.parse(Buffer.from(payload, 'base64url').toString()) : null; } catch { data = null; }
+  if (!data || data.e < Date.now()) throw httpError(403, 'This link has expired. Go back to the app and tap PDF again.');
+  const { pdf, name } = await buildInvoicePdf(data.u, data.i);
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `inline; filename="${name}"`);
+  res.send(pdf);
+}));
+

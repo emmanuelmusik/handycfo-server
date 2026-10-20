@@ -4,7 +4,7 @@ import cors from 'cors';
 import cron from 'node-cron';
 import { dropboxAuthRouter } from './routes/dropboxAuth.js';
 import { receiptsRouter } from './routes/receipts.js';
-import { networkRouter } from './routes/network.js';
+import { networkRouter, pdfLinkRouter } from './routes/network.js';
 import { accountRouter } from './routes/account.js';
 import { invoicesRouter } from './routes/invoices.js';
 import { plansRouter } from './routes/plans.js';
@@ -23,6 +23,7 @@ app.get('/healthz', (req, res) => res.json({ ok: true }));
 // Plans (and the RevenueCat webhook) first: the routers below apply sign-in to every path that reaches them,
 // which would turn the webhook away with 401 before its own secret check ever ran.
 app.use(plansRouter);
+app.use(pdfLinkRouter); // signed-link PDFs: must come before the routers that demand a sign-in header
 app.use(dropboxAuthRouter);
 app.use(receiptsRouter);
 app.use(networkRouter);
