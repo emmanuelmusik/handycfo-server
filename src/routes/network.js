@@ -146,6 +146,7 @@ networkRouter.post('/messages', route(async (req, res) => {
   const body = String(req.body?.body || '').trim();
   if (!body) throw httpError(400, 'Write a message first.');
   if (body.length > 2000) throw httpError(400, 'That message is too long.');
+  if (contact.blocked) throw httpError(403, 'You blocked this contact. Unblock them to send a message.');
   enforceLimit(`msg:${req.userId}`, 120, 60 * 60 * 1000);
 
   const { data: mine, error } = await supabaseAdmin
@@ -157,10 +158,33 @@ networkRouter.post('/messages', route(async (req, res) => {
   if (contact.linked_user_id) {
     const { data: me } = await supabaseAdmin.auth.admin.getUserById(req.userId);
     const theirContact = await reciprocalContact({ id: req.userId, email: me?.user?.email }, contact.linked_user_id, contact.relationship);
-    await supabaseAdmin.from('messages').insert({ contact_id: theirContact.id, sender: 'them', body });
+    // If they blocked this person, the message is kept on the sender's side only.
+    if (!theirContact.blocked) await supabaseAdmin.from('messages').insert({ contact_id: theirContact.id, sender: 'them', body });
     delivered = true;
   }
   res.json({ message: mine, delivered });
+}));
+
+// Block or unblock a contact: no more messages from them.
+networkRouter.post('/contacts/:id/block', route(async (req, res) => {
+  const c = await getOwnedContact(req.userId, req.params.id);
+  const blocked = req.body?.blocked !== false;
+  const { data, error } = await supabaseAdmin.from('contacts').update({ blocked }).eq('id', c.id).select('*').single();
+  if (error) throw new Error(error.message);
+  res.json({ contact: data });
+}));
+
+// Report a contact's messages. The report is stored for the HandyCFO team to review (within 24 hours).
+networkRouter.post('/contacts/:id/report', route(async (req, res) => {
+  const c = await getOwnedContact(req.userId, req.params.id);
+  const reason = String(req.body?.reason || '').trim().slice(0, 500) || null;
+  enforceLimit(`report:${req.userId}`, 20, 60 * 60 * 1000);
+  const { error } = await supabaseAdmin.from('message_reports').insert({
+    reporter_id: req.userId, contact_id: c.id, reported_user_id: c.linked_user_id || null, reason,
+  });
+  if (error) throw new Error(error.message);
+  console.warn(`CONTENT REPORT by ${req.userId} about ${c.linked_user_id || c.id}: ${reason || '(no reason)'}`);
+  res.json({ reported: true });
 }));
 
 // Send an invoice. Marks it Sent; if the client uses HandyCFO it
