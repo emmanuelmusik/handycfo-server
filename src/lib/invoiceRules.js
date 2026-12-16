@@ -29,6 +29,7 @@ export function sellerSnapshot(b) {
       routing_code: b.bank_routing_code || null,
     },
     footer: b.invoice_footer || null,
+    logo: b.logo_thumb || null,
   };
 }
 

@@ -84,6 +84,17 @@ export async function renderInvoicePdf({ invoice, items, seller }) {
     // ---------- header: seller ----------
     doc.fillColor(ACCENT).rect(left, MARGIN, 36, 4).fill();
     let ly = MARGIN + 14;
+    // Company logo (a small thumbnail kept on the business profile). A bad image must never block the invoice.
+    if (seller.logo && /^data:image\/(png|jpe?g);base64,/i.test(seller.logo)) {
+      try {
+        const buf = Buffer.from(seller.logo.split(',')[1], 'base64');
+        const LOGO_W = 150; const LOGO_H = 56;
+        const img = doc.openImage(buf);
+        const scale = Math.min(LOGO_W / img.width, LOGO_H / img.height);
+        doc.image(buf, left, ly, { width: img.width * scale, height: img.height * scale });
+        ly += Math.round(img.height * scale) + 10;
+      } catch (e) { /* skip the logo */ }
+    }
     const sellerName = seller.legal_name || seller.name;
     doc.font('Helvetica-Bold').fontSize(17).fillColor(INK);
     text(sellerName, left, ly, { width: width * 0.56 });
