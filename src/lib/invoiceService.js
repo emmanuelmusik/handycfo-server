@@ -18,8 +18,13 @@ export const toCalcItems = (rows) => (rows || []).map((r) => ({
   taxRate: Number(r.tax_rate),
 }));
 
-// Once an invoice has been sent its seller details are frozen; before that they follow the profile.
-export const sellerFor = (invoice, business) => invoice.seller_snapshot || sellerSnapshot(business);
+// Once an invoice has been sent its seller details (name, address, tax numbers, bank) are frozen;
+// before that they follow the profile. The logo is the exception: the PDF always shows the
+// business's most recent logo, even on invoices that were sent earlier.
+export const sellerFor = (invoice, business) => ({
+  ...(invoice.seller_snapshot || sellerSnapshot(business)),
+  logo: business.logo_thumb || null,
+});
 
 const cleanPrefix = (p) => String(p || 'INV').toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 10) || 'INV';
 
