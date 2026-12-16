@@ -301,8 +301,9 @@ networkRouter.post('/invoices/:id/send', route(async (req, res) => {
 }));
 
 // Builds the invoice PDF (also what gets attached to the email).
-async function buildInvoicePdf(userId, invoiceId) {
+async function buildInvoicePdf(userId, invoiceId, { receipt = false } = {}) {
   let inv = await getOwnedInvoice(userId, invoiceId);
+  if (receipt && inv.status !== 'Paid') throw httpError(409, 'A receipt is only available once the invoice is marked as paid.');
   const business = await getOwnedBusiness(userId, inv.business_id);
   // A paid invoice that was never sent still needs a proper number.
   if (inv.status !== 'Draft' && !inv.invoice_number) {
@@ -311,8 +312,8 @@ async function buildInvoicePdf(userId, invoiceId) {
     inv = { ...inv, ...data };
   }
   const items = toCalcItems(await loadItems(inv.id));
-  const pdf = await renderInvoicePdf({ invoice: inv, items, seller: sellerFor(inv, business) });
-  return { pdf, name: `Invoice-${inv.invoice_number || 'draft'}.pdf` };
+  const pdf = await renderInvoicePdf({ invoice: inv, items, seller: sellerFor(inv, business), receipt });
+  return { pdf, name: `${receipt ? 'Receipt' : 'Invoice'}-${inv.invoice_number || 'draft'}.pdf` };
 }
 
 // Download the invoice as a PDF.
@@ -323,12 +324,22 @@ networkRouter.get('/invoices/:id/pdf', route(async (req, res) => {
   res.send(pdf);
 }));
 
+// Download the payment receipt of a paid invoice as a PDF.
+networkRouter.get('/invoices/:id/receipt', route(async (req, res) => {
+  const { pdf, name } = await buildInvoicePdf(req.userId, req.params.id, { receipt: true });
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
+  res.send(pdf);
+}));
+
 // The phone app cannot save a downloaded file itself, so it asks for a short-lived link
 // (valid 5 minutes, only for this one invoice) and opens that in the phone's in-app browser.
 const linkSig = (payload) => crypto.createHmac('sha256', process.env.TOKEN_ENCRYPTION_KEY).update(payload).digest('base64url');
 networkRouter.post('/invoices/:id/pdf-link', route(async (req, res) => {
   const inv = await getOwnedInvoice(req.userId, req.params.id);
-  const payload = Buffer.from(JSON.stringify({ u: req.userId, i: inv.id, e: Date.now() + 5 * 60 * 1000 })).toString('base64url');
+  const wantReceipt = req.body?.receipt === true;
+  if (wantReceipt && inv.status !== 'Paid') throw httpError(409, 'A receipt is only available once the invoice is marked as paid.');
+  const payload = Buffer.from(JSON.stringify({ u: req.userId, i: inv.id, r: wantReceipt ? 1 : 0, e: Date.now() + 5 * 60 * 1000 })).toString('base64url');
   res.json({ path: `/invoice-pdf/${payload}.${linkSig(payload)}` });
 }));
 
@@ -341,7 +352,7 @@ pdfLinkRouter.get('/invoice-pdf/:token', route(async (req, res) => {
   let data = null;
   try { data = good ? JSON.parse(Buffer.from(payload, 'base64url').toString()) : null; } catch { data = null; }
   if (!data || data.e < Date.now()) throw httpError(403, 'This link has expired. Go back to the app and tap PDF again.');
-  const { pdf, name } = await buildInvoicePdf(data.u, data.i);
+  const { pdf, name } = await buildInvoicePdf(data.u, data.i, { receipt: data.r === 1 });
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `inline; filename="${name}"`);
   res.send(pdf);

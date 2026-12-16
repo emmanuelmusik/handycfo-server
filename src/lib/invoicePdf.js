@@ -25,7 +25,9 @@ export function epcPayload({ name, iban, bic, amount, remittance }) {
   ].join('\n');
 }
 
-export async function renderInvoicePdf({ invoice, items, seller }) {
+// receipt: true makes a payment receipt for a paid invoice (same layout, no payment instructions).
+export async function renderInvoicePdf({ invoice, items, seller, receipt = false }) {
+  const isReceipt = !!receipt;
   const lang = invoice.language || 'en';
   const setup = setupFor(seller.country);
   const locale = localeFor(lang, seller.country);
@@ -45,14 +47,14 @@ export async function renderInvoicePdf({ invoice, items, seller }) {
   const showTaxCol = taxEnabled && !legacy;
   const gross = legacy ? Number(invoice.amount) : fromCents(calc.grossCents);
 
-  const qrOk = invoice.currency === 'EUR' && seller.bank?.iban && ibanValid(seller.bank.iban);
+  const qrOk = !isReceipt && invoice.currency === 'EUR' && seller.bank?.iban && ibanValid(seller.bank.iban);
 
   return new Promise((resolve, reject) => {
     const doc = new PDFDocument({
       size: setup.paper === 'LETTER' ? 'LETTER' : 'A4',
       margin: MARGIN,
       bufferPages: true,
-      info: { Title: `${T('invoice')} ${number}`, Author: seller.legal_name || seller.name },
+      info: { Title: `${T(isReceipt ? 'receipt' : 'invoice')} ${number}`, Author: seller.legal_name || seller.name },
     });
     const chunks = [];
     doc.on('data', (c) => chunks.push(c));
@@ -114,9 +116,9 @@ export async function renderInvoicePdf({ invoice, items, seller }) {
 
     // ---------- header: title ----------
     doc.font('Helvetica-Bold').fontSize(24).fillColor(INK);
-    text(T('invoice').toUpperCase(), left, MARGIN + 10, { width, align: 'right' });
+    text(T(isReceipt ? 'receipt' : 'invoice').toUpperCase(), left, MARGIN + 10, { width, align: 'right' });
     doc.font('Helvetica').fontSize(10).fillColor(isDraft ? '#c0392b' : SOFT);
-    text(isDraft ? T('draft') : `${T('invoiceNo')} ${number}`, left, MARGIN + 42, { width, align: 'right' });
+    text(isDraft ? T('draft') : isReceipt ? `${T('receiptFor')} ${number}` : `${T('invoiceNo')} ${number}`, left, MARGIN + 42, { width, align: 'right' });
 
     // ---------- bill to + dates ----------
     let y = Math.max(ly, MARGIN + 70) + 26;
@@ -149,7 +151,8 @@ export async function renderInvoicePdf({ invoice, items, seller }) {
       meta(period ? T('servicePeriod') : T('serviceDate'),
         period ? `${fmtDate(locale, invoice.service_date, true)} – ${fmtDate(locale, invoice.service_end_date, true)}` : fmtDate(locale, invoice.service_date));
     }
-    meta(T('dueDate'), fmtDate(locale, invoice.due_date));
+    if (isReceipt) meta(T('paidOn'), fmtDate(locale, String(invoice.paid_at || new Date().toISOString()).slice(0, 10)));
+    else meta(T('dueDate'), fmtDate(locale, invoice.due_date));
 
     y = Math.max(cy, ry) + 28;
 
@@ -221,7 +224,7 @@ export async function renderInvoicePdf({ invoice, items, seller }) {
     y += 2;
     doc.moveTo(tx, y).lineTo(right, y).strokeColor(INK).lineWidth(1).stroke();
     y += 8;
-    totalRow(T('amountDue'), money(gross), { bold: true, size: 14 });
+    totalRow(T(isReceipt ? 'amountPaid' : 'amountDue'), money(gross), { bold: true, size: 14 });
 
     // ---------- tax note ----------
     y += 14;
@@ -248,7 +251,7 @@ export async function renderInvoicePdf({ invoice, items, seller }) {
     }
 
     // ---------- payment ----------
-    const bank = seller.bank || {};
+    const bank = isReceipt ? {} : (seller.bank || {});
     const payLines = [];
     const add = (k, v) => { if (v) payLines.push([T(k), v]); };
     add('accountHolder', bank.holder);
@@ -300,8 +303,13 @@ export async function renderInvoicePdf({ invoice, items, seller }) {
         y = Math.max(y, blockTop + qrSize + 26);
       }
     } else {
-      doc.font('Helvetica').fontSize(9.5).fillColor(INK);
-      text(T('payBy', { date: fmtDate(locale, invoice.due_date) }), left, y, { width });
+      if (isReceipt) {
+        doc.font('Helvetica-Bold').fontSize(11).fillColor('#1a7f4b');
+        text(T('paidInFull'), left, y, { width });
+      } else {
+        doc.font('Helvetica').fontSize(9.5).fillColor(INK);
+        text(T('payBy', { date: fmtDate(locale, invoice.due_date) }), left, y, { width });
+      }
       y = doc.y;
     }
 
