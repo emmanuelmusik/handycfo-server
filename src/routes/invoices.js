@@ -15,6 +15,7 @@ const COUNTRY_CODES = new Set(COUNTRIES.map(([c]) => c));
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const CURRENCIES = ['EUR', 'USD', 'GBP'];
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const str = (v, max) => {
   const s = String(v ?? '').trim().slice(0, max);
@@ -53,7 +54,9 @@ function parseInvoice(body, business) {
     if (!(unitPrice >= 0) || unitPrice > 1_000_000_000) throw httpError(400, `Line ${i + 1}: enter a valid price.`);
     if (!(taxRate >= 0 && taxRate <= 100)) throw httpError(400, `Line ${i + 1}: the tax rate must be between 0 and 100.`);
     if (!(discountPercent >= 0 && discountPercent <= 100)) throw httpError(400, `Line ${i + 1}: the discount must be between 0 and 100 %.`);
-    return { description, quantity, unitPrice, taxRate, discountPercent };
+    const productId = UUID_RE.test(String(it?.productId || '')) ? String(it.productId) : null;
+    const lineId = UUID_RE.test(String(it?.lineId || '')) ? String(it.lineId) : null;
+    return { description, quantity, unitPrice, taxRate, discountPercent, productId, lineId };
   });
 
   const currency = CURRENCIES.includes(b.currency) ? b.currency : business.currency;
@@ -90,6 +93,7 @@ function parseInvoice(body, business) {
     prices_include_tax: pricesIncludeTax,
     discount_type: discountType,
     discount_value: discountValue,
+    show_pictures: !!b.showPictures,
     tax_mode: business.tax_mode,
     amount: fromCents(calc.grossCents),
     net_amount: fromCents(calc.netCents),
@@ -105,12 +109,33 @@ async function checkAndMode(business, fields, items, calc, requestedMode, existi
   return { mode, ...result };
 }
 
-async function saveItems(invoiceId, items) {
+// Saves the lines. A line keeps its own copy of the product picture: when a line already had one for
+// the same product it is kept as it was; otherwise the product's current picture is copied in.
+async function saveItems(invoiceId, items, business) {
+  const wanted = [...new Set(items.map((it) => it.productId).filter(Boolean))];
+  const products = new Map();
+  if (wanted.length) {
+    const { data } = await supabaseAdmin.from('products').select('id, image_thumb').eq('business_id', business.id).in('id', wanted);
+    for (const p of data || []) products.set(p.id, p);
+  }
+  const { data: oldRows } = await supabaseAdmin.from('invoice_items').select('id, product_id, image_thumb').eq('invoice_id', invoiceId);
+  const old = new Map((oldRows || []).map((r) => [r.id, r]));
+
   await supabaseAdmin.from('invoice_items').delete().eq('invoice_id', invoiceId);
-  const rows = items.map((it, i) => ({
-    invoice_id: invoiceId, position: i, description: it.description,
-    quantity: it.quantity, unit_price: it.unitPrice, tax_rate: it.taxRate, discount_percent: it.discountPercent || 0,
-  }));
+  const rows = items.map((it, i) => {
+    const product = it.productId ? products.get(it.productId) : null; // ignore products of other businesses
+    const prev = it.lineId ? old.get(it.lineId) : null;
+    const productId = product ? product.id : null;
+    let image = null;
+    if (prev?.image_thumb && (prev.product_id || null) === productId) image = prev.image_thumb;
+    else if (product?.image_thumb) image = product.image_thumb;
+    else if (prev?.image_thumb && !it.productId) image = prev.image_thumb; // product deleted since: keep the line's copy
+    return {
+      invoice_id: invoiceId, position: i, description: it.description,
+      quantity: it.quantity, unit_price: it.unitPrice, tax_rate: it.taxRate, discount_percent: it.discountPercent || 0,
+      product_id: productId, image_thumb: image,
+    };
+  });
   const { error } = await supabaseAdmin.from('invoice_items').insert(rows);
   if (error) throw new Error(`Could not save the invoice lines: ${error.message}`);
 }
@@ -132,7 +157,7 @@ invoicesRouter.post('/invoices', route(async (req, res) => {
     .select('*').single();
   if (error) throw new Error(error.message);
   try {
-    await saveItems(invoice.id, items);
+    await saveItems(invoice.id, items, business);
   } catch (err) {
     await supabaseAdmin.from('invoices').delete().eq('id', invoice.id);
     throw err;
@@ -156,7 +181,7 @@ invoicesRouter.put('/invoices/:id', route(async (req, res) => {
   const { data: invoice, error } = await supabaseAdmin
     .from('invoices').update({ ...fields, invoice_mode: check.mode }).eq('id', inv.id).select('*').single();
   if (error) throw new Error(error.message);
-  await saveItems(inv.id, items);
+  await saveItems(inv.id, items, business);
   res.json({ invoice, mode: check.mode, missing: check.missing, warnings: check.warnings });
 }));
 

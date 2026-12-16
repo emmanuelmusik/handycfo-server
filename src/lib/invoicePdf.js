@@ -164,13 +164,23 @@ export async function renderInvoicePdf({ invoice, items, seller, receipt = false
     const discX = taxX - discW;
     const unitX = discX - unitW;
     const qtyX = unitX - qtyW;
-    const descW = qtyX - left - 12;
+    // Product pictures (only when the invoice has them switched on): a small square left of the description.
+    const PIC = 34; const PIC_GAP = 8;
+    const picOf = (row) => {
+      const src = row?.image;
+      if (!invoice.show_pictures || !src || !/^data:image\/(png|jpe?g);base64,/i.test(src)) return null;
+      try { return Buffer.from(src.split(',')[1], 'base64'); } catch (e) { return null; }
+    };
+    const picBufs = rows.map(picOf);
+    const anyPic = !legacy && picBufs.some(Boolean);
+    const descX = anyPic ? left + PIC + PIC_GAP : left;
+    const descW = qtyX - descX - 12;
     const amountLabel = invoice.prices_include_tax && showTaxCol ? T('amountInclTax') : T('amount');
 
     const tableHeader = (yy) => {
       doc.moveTo(left, yy).lineTo(right, yy).strokeColor(INK).lineWidth(1).stroke();
       doc.font('Helvetica-Bold').fontSize(8).fillColor(SOFT);
-      label(T('description'), left, yy + 8, { width: descW });
+      label(T('description'), descX, yy + 8, { width: descW });
       label(T('qty'), qtyX, yy + 8, { width: qtyW, align: 'right' });
       label(T('unitPrice'), unitX, yy + 8, { width: unitW, align: 'right' });
       if (hasLineDisc) label(T('discShort'), discX, yy + 8, { width: discW, align: 'right' });
@@ -181,12 +191,17 @@ export async function renderInvoicePdf({ invoice, items, seller, receipt = false
     };
     y = tableHeader(y);
 
-    for (const l of calc.lines) {
+    for (const [li, l] of calc.lines.entries()) {
       doc.font('Helvetica').fontSize(10);
-      const h = Math.max(doc.heightOfString(l.description || '', { width: descW }), 12) + 14;
+      const textH = Math.max(doc.heightOfString(l.description || '', { width: descW }), 12);
+      const h = Math.max(textH, picBufs[li] ? PIC : 0) + 14;
       if (y + h > bottom) { doc.addPage(); y = tableHeader(MARGIN); }
       doc.font('Helvetica').fontSize(10).fillColor(INK);
-      text(l.description || '', left, y + 7, { width: descW });
+      if (picBufs[li]) {
+        // A bad picture must never block the invoice.
+        try { doc.image(picBufs[li], left, y + 7, { fit: [PIC, PIC], align: 'center', valign: 'center' }); } catch (e) { /* skip */ }
+      }
+      text(l.description || '', descX, y + 7, { width: descW });
       text(fmtNumber(locale, l.quantity), qtyX, y + 7, { width: qtyW, align: 'right' });
       text(money(l.unitPrice), unitX, y + 7, { width: unitW, align: 'right' });
       if (hasLineDisc) text(l.discountPercent > 0 ? `-${fmtNumber(locale, l.discountPercent, 2)} %` : '', discX, y + 7, { width: discW, align: 'right' });

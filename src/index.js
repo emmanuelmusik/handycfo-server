@@ -7,6 +7,7 @@ import { receiptsRouter } from './routes/receipts.js';
 import { networkRouter, pdfLinkRouter } from './routes/network.js';
 import { accountRouter } from './routes/account.js';
 import { invoicesRouter } from './routes/invoices.js';
+import { productsRouter } from './routes/products.js';
 import { plansRouter } from './routes/plans.js';
 import { runReminderJob } from './jobs/sendInvoiceReminders.js';
 
@@ -27,6 +28,7 @@ app.use(pdfLinkRouter); // signed-link PDFs: must come before the routers that d
 app.use(dropboxAuthRouter);
 app.use(receiptsRouter);
 app.use(networkRouter);
+app.use(productsRouter);
 app.use(invoicesRouter);
 app.use(accountRouter);
 
