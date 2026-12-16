@@ -9,7 +9,7 @@ import { sendInvoiceEmail } from '../lib/email.js';
 import { renderInvoicePdf, invoiceNumber } from '../lib/invoicePdf.js';
 import { COUNTRIES } from '../lib/countries.js';
 import { LANGS } from '../lib/invoiceI18n.js';
-import { computeInvoice } from '../lib/invoiceMath.js';
+import { computeInvoice, discountOf } from '../lib/invoiceMath.js';
 import { sellerSnapshot, chooseMode, checkInvoice } from '../lib/invoiceRules.js';
 import { loadItems, toCalcItems, sellerFor, allocateInvoiceNumber } from '../lib/invoiceService.js';
 
@@ -204,7 +204,7 @@ networkRouter.post('/invoices/:id/send', route(async (req, res) => {
     // First send: make sure it is complete, give it its number, and freeze the seller details.
     const seller = sellerSnapshot(business);
     const taxEnabled = business.tax_mode === 'vat' || business.tax_mode === 'sales_tax';
-    const calc = computeInvoice(toCalcItems(itemRows), { includeTax: inv.prices_include_tax, taxEnabled });
+    const calc = computeInvoice(toCalcItems(itemRows), { includeTax: inv.prices_include_tax, taxEnabled, discount: discountOf(inv) });
     const mode = chooseMode({ seller, grossCents: calc.grossCents, currency: inv.currency, clientCountry: inv.client_country, requested: inv.invoice_mode === 'full' ? 'full' : 'auto' });
     const { missing, warnings } = checkInvoice({ seller, invoice: inv, items: toCalcItems(itemRows), mode, grossCents: calc.grossCents });
     if (missing.length) {

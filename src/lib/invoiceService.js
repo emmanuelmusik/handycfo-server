@@ -16,6 +16,7 @@ export const toCalcItems = (rows) => (rows || []).map((r) => ({
   quantity: Number(r.quantity),
   unitPrice: Number(r.unit_price),
   taxRate: Number(r.tax_rate),
+  discountPercent: Number(r.discount_percent || 0),
 }));
 
 // The seller details printed on an invoice (name, address, tax numbers, bank, logo) always come from

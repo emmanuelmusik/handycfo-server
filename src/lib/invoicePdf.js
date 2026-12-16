@@ -1,7 +1,7 @@
 import PDFDocument from 'pdfkit';
 import QRCode from 'qrcode';
 import { setupFor, addressLines, cleanIban, ibanValid, formatIban } from './countries.js';
-import { computeInvoice, fromCents } from './invoiceMath.js';
+import { computeInvoice, fromCents, discountOf } from './invoiceMath.js';
 import { tr, localeFor, fmtMoney, fmtDate, fmtNumber } from './invoiceI18n.js';
 
 // Draws the invoice and returns it as a Buffer. Uses the built-in PDF fonts, so
@@ -41,7 +41,7 @@ export async function renderInvoicePdf({ invoice, items, seller }) {
   let rows = items || [];
   const legacy = rows.length === 0;
   if (legacy) rows = [{ description: T('legacyService', { name: seller.legal_name || seller.name }), quantity: 1, unitPrice: Number(invoice.amount), taxRate: 0 }];
-  const calc = computeInvoice(rows, { includeTax: !!invoice.prices_include_tax && !legacy, taxEnabled: taxEnabled && !legacy });
+  const calc = computeInvoice(rows, { includeTax: !!invoice.prices_include_tax && !legacy, taxEnabled: taxEnabled && !legacy, discount: legacy ? null : discountOf(invoice) });
   const showTaxCol = taxEnabled && !legacy;
   const gross = legacy ? Number(invoice.amount) : fromCents(calc.grossCents);
 
@@ -154,10 +154,12 @@ export async function renderInvoicePdf({ invoice, items, seller }) {
     y = Math.max(cy, ry) + 28;
 
     // ---------- items table ----------
-    const amountW = 82; const taxW = showTaxCol ? 64 : 0; const unitW = 74; const qtyW = 44;
+    const hasLineDisc = calc.lines.some((l) => l.discountPercent > 0);
+    const amountW = 82; const taxW = showTaxCol ? 64 : 0; const unitW = 74; const qtyW = 44; const discW = hasLineDisc ? 54 : 0;
     const amountX = right - amountW;
     const taxX = amountX - taxW;
-    const unitX = taxX - unitW;
+    const discX = taxX - discW;
+    const unitX = discX - unitW;
     const qtyX = unitX - qtyW;
     const descW = qtyX - left - 12;
     const amountLabel = invoice.prices_include_tax && showTaxCol ? T('amountInclTax') : T('amount');
@@ -168,6 +170,7 @@ export async function renderInvoicePdf({ invoice, items, seller }) {
       label(T('description'), left, yy + 8, { width: descW });
       label(T('qty'), qtyX, yy + 8, { width: qtyW, align: 'right' });
       label(T('unitPrice'), unitX, yy + 8, { width: unitW, align: 'right' });
+      if (hasLineDisc) label(T('discShort'), discX, yy + 8, { width: discW, align: 'right' });
       if (showTaxCol) label(`${taxName} %`, taxX, yy + 8, { width: taxW, align: 'right' });
       label(amountLabel, amountX - 20, yy + 8, { width: amountW + 20, align: 'right' });
       doc.moveTo(left, yy + 24).lineTo(right, yy + 24).strokeColor(LINE).lineWidth(0.75).stroke();
@@ -183,6 +186,7 @@ export async function renderInvoicePdf({ invoice, items, seller }) {
       text(l.description || '', left, y + 7, { width: descW });
       text(fmtNumber(locale, l.quantity), qtyX, y + 7, { width: qtyW, align: 'right' });
       text(money(l.unitPrice), unitX, y + 7, { width: unitW, align: 'right' });
+      if (hasLineDisc) text(l.discountPercent > 0 ? `-${fmtNumber(locale, l.discountPercent, 2)} %` : '', discX, y + 7, { width: discW, align: 'right' });
       if (showTaxCol) text(`${fmtNumber(locale, l.taxRate, 2)} %`, taxX, y + 7, { width: taxW, align: 'right' });
       text(money(fromCents(l.amountCents)), amountX, y + 7, { width: amountW, align: 'right' });
       y += h;
@@ -201,8 +205,14 @@ export async function renderInvoicePdf({ invoice, items, seller }) {
       y += size + 8;
     };
     y += 14;
-    const taxRows = showTaxCol ? 1 + calc.groups.filter((g) => g.rate > 0 || calc.groups.length === 1).length : 0;
+    const hasDisc = calc.discountCents > 0;
+    const taxRows = (showTaxCol ? 1 + calc.groups.filter((g) => g.rate > 0 || calc.groups.length === 1).length : 0) + (hasDisc ? 2 : 0);
     if (y + taxRows * 18 + 44 > bottom) { doc.addPage(); y = MARGIN; }
+    if (hasDisc) {
+      totalRow(T('itemsTotal'), money(fromCents(calc.itemsTotalCents)));
+      const dl = invoice.discount_type === 'percent' ? `${T('discount')} (${fmtNumber(locale, Number(invoice.discount_value), 2)} %)` : T('discount');
+      totalRow(dl, `-${money(fromCents(calc.discountCents))}`);
+    }
     if (showTaxCol) {
       totalRow(seller.tax_mode === 'sales_tax' ? T('subtotal') : T('subtotalNet'), money(fromCents(calc.netCents)));
       const shown = calc.groups.filter((g) => g.rate > 0 || calc.groups.length === 1);

@@ -4,7 +4,7 @@ import { supabaseAdmin } from '../lib/supabaseAdmin.js';
 import { getOwnedBusiness, getOwnedInvoice, route, httpError } from '../lib/ownership.js';
 import { COUNTRIES } from '../lib/countries.js';
 import { LANGS } from '../lib/invoiceI18n.js';
-import { computeInvoice, fromCents } from '../lib/invoiceMath.js';
+import { computeInvoice, fromCents, discountOf } from '../lib/invoiceMath.js';
 import { sellerSnapshot, chooseMode, checkInvoice } from '../lib/invoiceRules.js';
 import { loadItems, toCalcItems } from '../lib/invoiceService.js';
 
@@ -43,20 +43,31 @@ function parseInvoice(body, business) {
 
   const taxEnabled = business.tax_mode === 'vat' || business.tax_mode === 'sales_tax';
   const items = rawItems.map((it, i) => {
-    const description = str(it?.description, 300);
+    const description = str(it?.description, 1000);
     const quantity = Number(it?.quantity);
     const unitPrice = Number(it?.unitPrice);
     const taxRate = taxEnabled ? Number(it?.taxRate || 0) : 0;
+    const discountPercent = Math.round(Number(it?.discountPercent || 0) * 100) / 100;
     if (!description) throw httpError(400, `Line ${i + 1} needs a description.`);
     if (!(quantity > 0) || quantity > 1_000_000) throw httpError(400, `Line ${i + 1}: enter a quantity above zero.`);
     if (!(unitPrice >= 0) || unitPrice > 1_000_000_000) throw httpError(400, `Line ${i + 1}: enter a valid price.`);
     if (!(taxRate >= 0 && taxRate <= 100)) throw httpError(400, `Line ${i + 1}: the tax rate must be between 0 and 100.`);
-    return { description, quantity, unitPrice, taxRate };
+    if (!(discountPercent >= 0 && discountPercent <= 100)) throw httpError(400, `Line ${i + 1}: the discount must be between 0 and 100 %.`);
+    return { description, quantity, unitPrice, taxRate, discountPercent };
   });
 
   const currency = CURRENCIES.includes(b.currency) ? b.currency : business.currency;
   const pricesIncludeTax = taxEnabled && !!b.pricesIncludeTax;
-  const calc = computeInvoice(items, { includeTax: pricesIncludeTax, taxEnabled });
+  let discountType = null; let discountValue = 0;
+  if (b.discountType === 'percent' || b.discountType === 'amount') {
+    const v = Math.round(Number(b.discountValue || 0) * 100) / 100;
+    if (!(v >= 0)) throw httpError(400, 'Enter a valid discount.');
+    if (b.discountType === 'percent' && v > 100) throw httpError(400, 'The discount can not be more than 100 %.');
+    if (v > 0) { discountType = b.discountType; discountValue = v; }
+  }
+  const preCalc = computeInvoice(items, { includeTax: pricesIncludeTax, taxEnabled });
+  if (discountType === 'amount' && Math.round(discountValue * 100) > preCalc.itemsTotalCents) throw httpError(400, 'The discount is larger than the invoice total.');
+  const calc = computeInvoice(items, { includeTax: pricesIncludeTax, taxEnabled, discount: discountType ? { type: discountType, value: discountValue } : null });
   const clientCountry = COUNTRY_CODES.has(b.clientCountry) ? b.clientCountry : null;
 
   const fields = {
@@ -77,6 +88,8 @@ function parseInvoice(body, business) {
     language: LANGS.includes(b.language) ? b.language : (business.invoice_language || 'en'),
     notes: str(b.notes, 1000),
     prices_include_tax: pricesIncludeTax,
+    discount_type: discountType,
+    discount_value: discountValue,
     tax_mode: business.tax_mode,
     amount: fromCents(calc.grossCents),
     net_amount: fromCents(calc.netCents),
@@ -96,7 +109,7 @@ async function saveItems(invoiceId, items) {
   await supabaseAdmin.from('invoice_items').delete().eq('invoice_id', invoiceId);
   const rows = items.map((it, i) => ({
     invoice_id: invoiceId, position: i, description: it.description,
-    quantity: it.quantity, unit_price: it.unitPrice, tax_rate: it.taxRate,
+    quantity: it.quantity, unit_price: it.unitPrice, tax_rate: it.taxRate, discount_percent: it.discountPercent || 0,
   }));
   const { error } = await supabaseAdmin.from('invoice_items').insert(rows);
   if (error) throw new Error(`Could not save the invoice lines: ${error.message}`);
@@ -127,10 +140,10 @@ invoicesRouter.post('/invoices', route(async (req, res) => {
   res.json({ invoice, mode: check.mode, missing: check.missing, warnings: check.warnings });
 }));
 
-// Edit a draft. Sent invoices are never changed (they are legal documents).
+// Edit an invoice. It stays editable after it has been sent: the status, the invoice number and
+// the payment reference are kept, only the content changes (send it again to deliver the new version).
 invoicesRouter.put('/invoices/:id', route(async (req, res) => {
   const inv = await getOwnedInvoice(req.userId, req.params.id);
-  if (inv.status !== 'Draft') throw httpError(409, 'An invoice that has been sent can not be edited.');
   const business = await getOwnedBusiness(req.userId, inv.business_id);
   const { fields, items, calc, requestedMode } = parseInvoice(req.body, business);
 
@@ -153,7 +166,7 @@ invoicesRouter.get('/invoices/:id/check', route(async (req, res) => {
   const business = await getOwnedBusiness(req.userId, inv.business_id);
   const items = toCalcItems(await loadItems(inv.id));
   const taxEnabled = business.tax_mode === 'vat' || business.tax_mode === 'sales_tax';
-  const calc = computeInvoice(items, { includeTax: inv.prices_include_tax, taxEnabled });
+  const calc = computeInvoice(items, { includeTax: inv.prices_include_tax, taxEnabled, discount: discountOf(inv) });
   const check = await checkAndMode(business, inv, items, calc, inv.invoice_mode === 'full' ? 'full' : 'auto', inv.seller_snapshot);
   res.json({ mode: check.mode, missing: check.missing, warnings: check.warnings });
 }));
