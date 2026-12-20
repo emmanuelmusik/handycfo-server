@@ -8,6 +8,8 @@ import { networkRouter, pdfLinkRouter } from './routes/network.js';
 import { accountRouter } from './routes/account.js';
 import { invoicesRouter } from './routes/invoices.js';
 import { productsRouter } from './routes/products.js';
+import { recurringRouter } from './routes/recurring.js';
+import { runRecurringJob } from './lib/recurring.js';
 import { plansRouter } from './routes/plans.js';
 import { runReminderJob } from './jobs/sendInvoiceReminders.js';
 
@@ -29,6 +31,7 @@ app.use(dropboxAuthRouter);
 app.use(receiptsRouter);
 app.use(networkRouter);
 app.use(productsRouter);
+app.use(recurringRouter);
 app.use(invoicesRouter);
 app.use(accountRouter);
 
@@ -52,4 +55,9 @@ app.listen(port, () => console.log(`HandyCFO server listening on :${port}`));
 cron.schedule('0 8 * * *', () => {
   console.log('Running scheduled invoice reminder job…');
   runReminderJob().catch((err) => console.error('Scheduled reminder job failed:', err));
+});
+
+// Repeating income and expenses: create whatever became due. Early in the morning, before reminders.
+cron.schedule('30 3 * * *', () => {
+  runRecurringJob().then((n) => console.log(`Repeating entries created: ${n}`)).catch((err) => console.error('Repeating job failed:', err));
 });
