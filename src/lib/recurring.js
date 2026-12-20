@@ -43,7 +43,7 @@ export async function materialize(templates, businessById) {
     while (next <= today && (!end || next <= end) && n < MAX_PER_RUN) {
       const row = tpl.kind === 'income'
         ? { business_id: tpl.business_id, income_date: next, amount: tpl.amount, description: tpl.name, category: tpl.category, recurring_id: tpl.id }
-        : { business_id: tpl.business_id, expense_date: next, amount: tpl.amount, vat_amount: tpl.vat_amount, merchant: tpl.name, category: tpl.category, currency: business.currency || 'EUR', recurring_id: tpl.id };
+        : { business_id: tpl.business_id, expense_date: next, amount: tpl.amount, vat_amount: tpl.vat_amount, merchant: tpl.name, category: tpl.category, currency: tpl.currency || business.currency || 'EUR', recurring_id: tpl.id };
       const { error } = await supabaseAdmin.from(tpl.kind === 'income' ? 'income_entries' : 'expenses').insert(row);
       if (error && error.code !== '23505') throw new Error(`Could not create the repeating entry: ${error.message}`); // 23505 = already there
       if (!error) created += 1;
