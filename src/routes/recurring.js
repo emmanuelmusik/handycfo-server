@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { requireAuth } from '../lib/auth.js';
 import { supabaseAdmin } from '../lib/supabaseAdmin.js';
 import { getOwnedBusiness, route, httpError } from '../lib/ownership.js';
-import { isIsoDate, todayIso, runRecurringForBusiness } from '../lib/recurring.js';
+import { isIsoDate, todayIso, nextDate, runRecurringForBusiness } from '../lib/recurring.js';
 
 // Repeating income and expenses (weekly / monthly / yearly). Reading is done by the app directly
 // (Row Level Security); writing goes through here so ownership is checked and entries are created.
@@ -12,6 +12,16 @@ recurringRouter.use(requireAuth);
 const FREQUENCIES = ['weekly', 'monthly', 'yearly'];
 const MAX_TEMPLATES = 100;
 const clean = (v, max) => String(v ?? '').trim().slice(0, max);
+
+// The date of the nth entry (n counts the first one), for "ends after N entries".
+function endFromCount(start, frequency, n) {
+  const count = Math.floor(Number(n));
+  if (!(count >= 1 && count <= 1000)) throw httpError(400, 'Enter a number of entries between 1 and 1000.');
+  const anchor = Number(String(start).slice(8, 10));
+  let d = String(start).slice(0, 10);
+  for (let i = 1; i < count; i += 1) d = nextDate(d, frequency, anchor);
+  return d;
+}
 
 function parseTemplate(b, { partial = false } = {}) {
   const out = {};
@@ -54,12 +64,26 @@ recurringRouter.post('/recurring', route(async (req, res) => {
   if (kind === 'income') fields.vat_amount = 0;
   if (!isIsoDate(req.body?.startDate)) throw httpError(400, 'Choose a start date.');
   if (fields.end_date && fields.end_date < req.body.startDate) throw httpError(400, 'The end date is before the start date.');
+  if (req.body?.occurrences) fields.end_date = endFromCount(req.body.startDate, fields.frequency, req.body.occurrences);
+  // Turning an existing entry into a repeating one: the entry stays and becomes the first of the series.
+  let source = null;
+  if (req.body?.sourceId) {
+    const table = kind === 'income' ? 'income_entries' : 'expenses';
+    const { data } = await supabaseAdmin.from(table).select('id, business_id, recurring_id').eq('id', req.body.sourceId).maybeSingle();
+    if (!data || data.business_id !== business.id) throw httpError(404, 'Entry not found');
+    if (data.recurring_id) throw httpError(400, 'This entry already repeats.');
+    source = { table, id: data.id };
+  }
   const { count } = await supabaseAdmin.from('recurring_items').select('id', { count: 'exact', head: true }).eq('business_id', business.id);
   if ((count || 0) >= MAX_TEMPLATES) throw httpError(400, `You can keep up to ${MAX_TEMPLATES} repeating items.`);
   const { data, error } = await supabaseAdmin.from('recurring_items')
-    .insert({ ...fields, kind, business_id: business.id, start_date: req.body.startDate, next_date: req.body.startDate })
+    .insert({
+      ...fields, kind, business_id: business.id, start_date: req.body.startDate,
+      next_date: source ? nextDate(req.body.startDate, fields.frequency, Number(req.body.startDate.slice(8, 10))) : req.body.startDate,
+    })
     .select('*').single();
   if (error) throw new Error(error.message);
+  if (source) await supabaseAdmin.from(source.table).update({ recurring_id: data.id }).eq('id', source.id);
   const created = await runRecurringForBusiness(business); // the first entry appears right away when it is due
   res.json({ item: data, created });
 }));
@@ -68,6 +92,7 @@ recurringRouter.put('/recurring/:id', route(async (req, res) => {
   const { tpl, business } = await getOwnedTemplate(req.userId, req.params.id);
   const fields = parseTemplate(req.body || {}, { partial: true });
   if (tpl.kind === 'income') delete fields.vat_amount;
+  if (req.body?.occurrences) fields.end_date = endFromCount(tpl.start_date, fields.frequency || tpl.frequency, req.body.occurrences);
   if ('active' in (req.body || {})) fields.active = !!req.body.active;
   if (fields.end_date && fields.end_date < String(tpl.start_date).slice(0, 10)) throw httpError(400, 'The end date is before the start date.');
   // Resuming a paused item never back-fills the pause: it continues from today.
