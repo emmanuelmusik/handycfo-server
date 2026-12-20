@@ -66,7 +66,7 @@ recurringRouter.post('/recurring', route(async (req, res) => {
   const kind = req.body?.kind;
   if (kind !== 'income' && kind !== 'expense') throw httpError(400, 'Unknown kind.');
   const fields = parseTemplate(req.body);
-  if (kind === 'income') { fields.vat_amount = 0; delete fields.currency; }
+  if (kind === 'income') fields.vat_amount = 0;
   if (!isIsoDate(req.body?.startDate)) throw httpError(400, 'Choose a start date.');
   if (fields.end_date && fields.end_date < req.body.startDate) throw httpError(400, 'The end date is before the start date.');
   if (req.body?.occurrences) fields.end_date = endFromCount(req.body.startDate, fields.frequency, req.body.occurrences);
@@ -96,7 +96,7 @@ recurringRouter.post('/recurring', route(async (req, res) => {
 recurringRouter.put('/recurring/:id', route(async (req, res) => {
   const { tpl, business } = await getOwnedTemplate(req.userId, req.params.id);
   const fields = parseTemplate(req.body || {}, { partial: true });
-  if (tpl.kind === 'income') { delete fields.vat_amount; delete fields.currency; }
+  if (tpl.kind === 'income') delete fields.vat_amount;
   if (req.body?.occurrences) fields.end_date = endFromCount(tpl.start_date, fields.frequency || tpl.frequency, req.body.occurrences);
   if ('active' in (req.body || {})) fields.active = !!req.body.active;
   if (fields.end_date && fields.end_date < String(tpl.start_date).slice(0, 10)) throw httpError(400, 'The end date is before the start date.');

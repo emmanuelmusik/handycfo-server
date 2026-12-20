@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { conversionFor } from '../lib/fx.js';
 import { requireAuth } from '../lib/auth.js';
 import { supabaseAdmin } from '../lib/supabaseAdmin.js';
 import { getOwnedBusiness, getOwnedInboxDoc, getOwnedExpense, route, httpError } from '../lib/ownership.js';
@@ -147,9 +148,15 @@ receiptsRouter.post('/inbox/:id/confirm', route(async (req, res) => {
     if (dup) throw httpError(409, describeDuplicate(dup), { code: 'duplicate', duplicate: dup });
   }
 
+  let conv = {};
+  try {
+    const { data: biz } = await supabaseAdmin.from('businesses').select('currency').eq('id', doc.business_id).single();
+    conv = await conversionFor(amount, currency, biz?.currency || 'EUR', date);
+  } catch (e) { conv = {}; } // no rate right now: the total falls back to the plain amount until the expense is edited
   const { data: expense, error } = await supabaseAdmin
     .from('expenses')
     .insert({
+      ...conv,
       business_id: doc.business_id,
       supplier_contact_id: doc.contact_id || null,
       merchant, category, amount, vat_amount: vat, currency, expense_date: date,

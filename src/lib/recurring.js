@@ -1,4 +1,5 @@
 import { supabaseAdmin } from './supabaseAdmin.js';
+import { conversionFor } from './fx.js';
 
 // Repeating income and expenses. A template (recurring_items) says "every month on the 5th";
 // this module creates the real entries when they become due. Running it twice is harmless:
@@ -41,9 +42,13 @@ export async function materialize(templates, businessById) {
     const end = tpl.end_date ? String(tpl.end_date).slice(0, 10) : null;
     let n = 0;
     while (next <= today && (!end || next <= end) && n < MAX_PER_RUN) {
+      const currency = tpl.currency || business.currency || 'EUR';
+      let conv;
+      try { conv = await conversionFor(tpl.amount, currency, business.currency || 'EUR', next); }
+      catch (e) { break; } // no rate right now: leave it for the next run instead of saving a wrong total
       const row = tpl.kind === 'income'
-        ? { business_id: tpl.business_id, income_date: next, amount: tpl.amount, description: tpl.name, category: tpl.category, recurring_id: tpl.id }
-        : { business_id: tpl.business_id, expense_date: next, amount: tpl.amount, vat_amount: tpl.vat_amount, merchant: tpl.name, category: tpl.category, currency: tpl.currency || business.currency || 'EUR', recurring_id: tpl.id };
+        ? { business_id: tpl.business_id, income_date: next, amount: tpl.amount, description: tpl.name, category: tpl.category, currency, recurring_id: tpl.id, ...conv }
+        : { business_id: tpl.business_id, expense_date: next, amount: tpl.amount, vat_amount: tpl.vat_amount, merchant: tpl.name, category: tpl.category, currency, recurring_id: tpl.id, ...conv };
       const { error } = await supabaseAdmin.from(tpl.kind === 'income' ? 'income_entries' : 'expenses').insert(row);
       if (error && error.code !== '23505') throw new Error(`Could not create the repeating entry: ${error.message}`); // 23505 = already there
       if (!error) created += 1;

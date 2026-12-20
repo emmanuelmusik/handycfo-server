@@ -9,6 +9,7 @@ import { accountRouter } from './routes/account.js';
 import { invoicesRouter } from './routes/invoices.js';
 import { productsRouter } from './routes/products.js';
 import { recurringRouter } from './routes/recurring.js';
+import { fxRouter } from './routes/fx.js';
 import { runRecurringJob } from './lib/recurring.js';
 import { plansRouter } from './routes/plans.js';
 import { runReminderJob } from './jobs/sendInvoiceReminders.js';
@@ -32,6 +33,7 @@ app.use(receiptsRouter);
 app.use(networkRouter);
 app.use(productsRouter);
 app.use(recurringRouter);
+app.use(fxRouter);
 app.use(invoicesRouter);
 app.use(accountRouter);
 

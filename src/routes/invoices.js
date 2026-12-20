@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { conversionFor } from '../lib/fx.js';
 import { requireAuth } from '../lib/auth.js';
 import { supabaseAdmin } from '../lib/supabaseAdmin.js';
 import { getOwnedBusiness, getOwnedInvoice, route, httpError } from '../lib/ownership.js';
@@ -178,8 +179,18 @@ invoicesRouter.put('/invoices/:id', route(async (req, res) => {
   }
 
   const check = await checkAndMode(business, fields, items, calc, requestedMode, null);
+  const update = { ...fields, invoice_mode: check.mode };
+  if (inv.status === 'Paid') {
+    // Keep the total in the business currency right when a paid invoice is changed.
+    if (fields.currency === business.currency) { update.exchange_rate = 1; update.amount_base = fields.amount; }
+    else if (fields.currency === inv.currency && inv.exchange_rate) { update.amount_base = Math.round(Number(fields.amount) * Number(inv.exchange_rate) * 100) / 100; }
+    else {
+      try { Object.assign(update, await conversionFor(fields.amount, fields.currency, business.currency, String(inv.paid_at || '').slice(0, 10))); }
+      catch (e) { update.amount_base = null; update.exchange_rate = null; }
+    }
+  }
   const { data: invoice, error } = await supabaseAdmin
-    .from('invoices').update({ ...fields, invoice_mode: check.mode }).eq('id', inv.id).select('*').single();
+    .from('invoices').update(update).eq('id', inv.id).select('*').single();
   if (error) throw new Error(error.message);
   await saveItems(inv.id, items, business);
   res.json({ invoice, mode: check.mode, missing: check.missing, warnings: check.warnings });
